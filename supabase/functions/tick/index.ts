@@ -133,10 +133,10 @@ async function midways() {
   return due.length;
 }
 
-// 3. Landing: the letter is waiting
+// 3. Landing: the letter is waiting for the friend, and the sender hears their owl made it
 async function deliver() {
   const { data: landed } = await supabase
-    .from('letters').select('id, sender, recipient, kind')
+    .from('letters').select('id, sender, recipient, kind, to_place')
     .eq('notified', false).lte('arrive_at', new Date().toISOString()).limit(200);
   if (!landed?.length) return 0;
   const byId = await people(landed.flatMap((l) => [l.sender, l.recipient]));
@@ -150,6 +150,13 @@ async function deliver() {
       body: `${from?.owl_name || 'Your owl'} just flew in with it. Come read it!`,
       url: `/#/friend/${l.sender}`,
       tag: `flight-${l.id}`
+    });
+    const to = byId.get(l.recipient);
+    await push(l.sender, {
+      title: `Delivered! ${from?.owl_name || 'Your owl'} made it 🪶`,
+      body: `Your ${l.kind === 'bundle' ? 'bundle' : 'letter'} just landed with ${to?.name || 'your friend'}${l.to_place ? ` in ${l.to_place}` : ''}.`,
+      url: `/#/friend/${l.recipient}`,
+      tag: `delivered-${l.id}`
     });
     await supabase.from('letters').update({ notified: true, told_takeoff: true, told_midway: true }).eq('id', l.id);
   }
