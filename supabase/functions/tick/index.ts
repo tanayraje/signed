@@ -154,7 +154,7 @@ async function deliver() {
     const to = byId.get(l.recipient);
     await push(l.sender, {
       title: `${from?.owl_name || 'Your owl'} delivered your ${l.kind === 'bundle' ? 'bundle' : 'letter'} to ${to?.name || 'your friend'}! 🪶`,
-      body: `Landed safely${l.to_place ? ` in ${l.to_place}` : ''}, right on time.`,
+      body: `Landed safely${l.to_place ? ` in ${l.to_place}` : ''}.`,
       url: `/#/friend/${l.recipient}`,
       tag: `delivered-${l.id}`
     });
