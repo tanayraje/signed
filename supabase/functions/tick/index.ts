@@ -85,6 +85,8 @@ async function people(ids: string[]) {
   return new Map((data ?? []).map((p: Profile) => [p.id, p]));
 }
 const what = (kind: string) => (kind === 'bundle' ? 'a bundle of scraps' : 'a letter');
+const whose = (kind: string, name?: string) => `${name || 'a friend'}’s ${kind === 'bundle' ? 'bundle' : 'letter'}`;
+// Phones add "from Signed" next to a notification, so every title and body is a finished sentence.
 
 // 1. Takeoff: the owl has just left
 async function takeoffs() {
@@ -96,8 +98,8 @@ async function takeoffs() {
   for (const l of data as Flight[]) {
     const from = byId.get(l.sender);
     await push(l.recipient, {
-      title: 'An owl is on its way',
-      body: `${from?.owl_name || 'An owl'} just left${l.from_place ? ` ${l.from_place}` : ''} with ${what(l.kind)} from ${from?.name || 'a friend'}. Lands in about ${inWords(new Date(l.arrive_at).getTime() - Date.now())}.`,
+      title: `${from?.name || 'A friend'} sent you ${what(l.kind)}! 🪶`,
+      body: `${from?.owl_name || 'An owl'} just took off${l.from_place ? ` from ${l.from_place}` : ''} with it. Lands in about ${inWords(new Date(l.arrive_at).getTime() - Date.now())}.`,
       url: `/#/map/${l.sender}`,
       tag: `flight-${l.id}`
     });
@@ -123,8 +125,8 @@ async function midways() {
     const from = byId.get(l.sender), owl = from?.owl_name || 'The owl';
     const where = whereabouts && l.from_lat != null && l.to_lat != null ? whereabouts((l.from_lat + l.to_lat) / 2, (l.from_lon! + l.to_lon!) / 2) : null;
     await push(l.recipient, {
-      title: `${owl} is halfway there`,
-      body: `${where ? `Now ${where}, with` : 'Flying with'} ${what(l.kind)} from ${from?.name || 'a friend'}. About ${inWords(new Date(l.arrive_at).getTime() - now)} to go.`,
+      title: `${owl} is halfway to you!`,
+      body: `${where ? `Now ${where} with` : 'Flying on with'} ${whose(l.kind, from?.name)}. About ${inWords(new Date(l.arrive_at).getTime() - now)} to go.`,
       url: `/#/map/${l.sender}`,
       tag: `flight-${l.id}`
     });
@@ -146,7 +148,7 @@ async function deliver() {
       .eq('recipient', l.recipient).is('opened_at', null).lte('arrive_at', new Date().toISOString());
     await push(l.recipient, {
       badge: count ?? 1,
-      title: `You've got a letter from ${from?.name || 'a friend'}! ✉️`,
+      title: `${from?.name ? `${from.name}’s` : 'A'} ${l.kind === 'bundle' ? 'bundle' : 'letter'} is here! ✉️`,
       body: `${from?.owl_name || 'Your owl'} just flew in with it. Come read it!`,
       url: `/#/friend/${l.sender}`,
       tag: `flight-${l.id}`
@@ -258,17 +260,17 @@ async function stampCheck() {
       await supabase.from('stamps').upsert(fresh.map((r) => ({ user_id: uid, achievement: r.id, notified: true })), { onConflict: 'user_id,achievement', ignoreDuplicates: true });
       const why = (r: (typeof fresh)[number]) => r.why.replace('{owl}', owl);
       await push(uid, fresh.length === 1
-        ? { title: 'Ka-chunk! A new stamp for your log', body: `${fresh[0].title}: ${why(fresh[0])}. Come and watch it get stamped.`, url: '/#/logbook', tag: 'stamp' }
-        : { title: `Ka-chunk! ${fresh.length} new stamps for your log`, body: `${fresh.map((r) => r.title).join(', ')}. Come and watch them get stamped.`, url: '/#/logbook', tag: 'stamp' });
+        ? { title: 'Ka-chunk! You earned a new stamp.', body: `${fresh[0].title}: ${why(fresh[0])}. Come and watch it get stamped.`, url: '/#/logbook', tag: 'stamp' }
+        : { title: `Ka-chunk! You earned ${fresh.length} new stamps.`, body: `${fresh.map((r) => r.title).join(', ')}. Come and watch them get stamped.`, url: '/#/logbook', tag: 'stamp' });
       told++;
     }
     const upd: Record<string, number> = {};
     if (patina > (st?.patina_told ?? patina)) {
-      await push(uid, { title: `Your seal just turned ${PATINA[patina].name}`, body: `${s.sealed} letters in. ${PATINA[patina].note} Take a look.`, url: '/#/logbook', tag: 'patina' });
+      await push(uid, { title: `Your seal has turned ${PATINA[patina].name}!`, body: `${s.sealed} letters in. ${PATINA[patina].note} Take a look.`, url: '/#/logbook', tag: 'patina' });
       told++;
     }
     if (rank > (st?.rank_told ?? rank)) {
-      await push(uid, { title: `${owl} is now a ${RANKS[rank].name}`, body: `${owl} stands on ${RANKS[rank].perch} now, and your letters fly ${RANKS[rank].speed}% faster.`, url: '/#/logbook', tag: 'rank' });
+      await push(uid, { title: `${owl} is now a ${RANKS[rank].name}!`, body: `${owl} stands on ${RANKS[rank].perch} now, and your letters fly ${RANKS[rank].speed}% faster.`, url: '/#/logbook', tag: 'rank' });
       told++;
     }
     if (patina !== st?.patina_told) upd.patina_told = patina;
@@ -294,7 +296,7 @@ async function wishAlarm() {
     ringing.set(r.owner, [...(ringing.get(r.owner) ?? []), byId.get(r.friend)?.name ?? 'a friend']);
   }
   for (const [userId, names] of ringing) {
-    await push(userId, { title: "It's 11:11", body: `Make a wish together with ${names.join(' and ')}.`, url: '/#/wish', tag: 'wish-1111' });
+    await push(userId, { title: 'It’s 11:11! ✨', body: `Make a wish with ${names.join(' and ')}.`, url: '/#/wish', tag: 'wish-1111' });
   }
   return ringing.size;
 }
@@ -310,8 +312,8 @@ async function wishRequests() {
   for (const r of fresh) {
     const joined = (rows ?? []).some((o) => o.owner === r.friend && o.friend === r.owner);
     await push(r.friend, joined
-      ? { title: `${name(r.owner)} said yes to 11:11`, body: 'Your wish alarms are set. At 11:11, morning and night, you’ll both make a wish.', url: `/#/friend/${r.owner}`, tag: `wish-ask-${r.owner}` }
-      : { title: `${name(r.owner)} wants to make a wish with you`, body: 'Join, and an alarm rings for you both at 11:11, morning and night. Tap to answer.', url: `/#/wish-ask/${r.owner}`, tag: `wish-ask-${r.owner}` });
+      ? { title: `${name(r.owner)} said yes to 11:11!`, body: 'Your wish alarms are set. At 11:11, morning and night, you’ll both make a wish.', url: `/#/friend/${r.owner}`, tag: `wish-ask-${r.owner}` }
+      : { title: `${name(r.owner)} wants to make a wish with you! ✨`, body: 'Join, and an alarm rings for you both at 11:11, morning and night. Tap to answer.', url: `/#/wish-ask/${r.owner}`, tag: `wish-ask-${r.owner}` });
     await supabase.from('friend_settings').update({ wish_told: true }).eq('owner', r.owner).eq('friend', r.friend);
   }
   return fresh.length;
@@ -323,7 +325,7 @@ Deno.serve(async (req) => {
   if (!tick || auth !== `Bearer ${tick}`) return new Response('Not allowed', { status: 401 });
   await setupPush();
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
-  if (body?.test) return Response.json(await push(body.test, { title: 'Signed', body: 'Testing your notifications.', url: '/#/wall', tag: 'test' }));
+  if (body?.test) return Response.json(await push(body.test, { title: 'Notifications are on!', body: 'This is how Signed will reach you.', url: '/#/wall', tag: 'test' }));
   const [took, mid, delivered, wished, seas, asked] = await Promise.all([takeoffs(), midways(), deliver(), wishAlarm(), seaCrossings(), wishRequests()]);
   const stamped = await stampCheck().catch((e) => { console.error('stamps', e); return -1; });
   return Response.json({ took, mid, delivered, wished, seas, asked, stamped });
