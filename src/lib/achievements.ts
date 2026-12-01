@@ -165,7 +165,7 @@ export function useStampRows(target: string | undefined): [StampRow[], () => voi
   useEffect(() => {
     if (!target) return;
     let live = true;
-    void supabase.from('stamps').select('achievement, earned_at, seen_at').eq('user_id', target).then(({ data, error }) => {
+    void supabase.from('log_stamps').select('achievement, earned_at, seen_at').eq('user_id', target).then(({ data, error }) => {
       if (!live || error || !data) return;
       rowCache.set(target, data as StampRow[]);
       setRows(data as StampRow[]);
@@ -179,7 +179,7 @@ export function useStampRows(target: string | undefined): [StampRow[], () => voi
 let unseen = 0;
 const unseenSubs = new Set<(n: number) => void>();
 export async function refreshUnseen(uid: string) {
-  const { count, error } = await supabase.from('stamps').select('achievement', { count: 'exact', head: true }).eq('user_id', uid).is('seen_at', null);
+  const { count, error } = await supabase.from('log_stamps').select('achievement', { count: 'exact', head: true }).eq('user_id', uid).is('seen_at', null);
   if (error) return;
   unseen = count ?? 0;
   unseenSubs.forEach((f) => f(unseen));

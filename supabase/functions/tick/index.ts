@@ -1,11 +1,12 @@
 // Runs every minute (see supabase/cron.sql).
-// 1. Tells the story of each flight: takeoff, halfway (long flights), and landing.
+// 1. Tells the story of each flight: takeoff, halfway (long flights), and landing (to the friend, and to the sender).
+//    Notifications only tease what happened; the app shows the details.
 // 2. Rings the 11:11 wish alarm for friends who both turned it on.
 // 3. Files new logbook stamps (achievements), seal patina and owl rank changes, and tells people about them.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
 import webpush from 'npm:web-push@3.6.7';
 import { makeWhere, type WhereData } from '../_shared/where.ts';
-import { PATINA, RANKS, RULES, patinaStage, rankIndex, type Stats } from '../_shared/stamp-rules.ts';
+import { RULES, patinaStage, rankIndex, type Stats } from '../_shared/stamp-rules.ts';
 
 const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
@@ -68,14 +69,6 @@ function loadMap() {
     .catch((e) => { console.error('where-data', e); mapReady = null; return null; });
   return mapReady;
 }
-const loadWhere = () => loadMap().then((m) => m?.whereabouts ?? null);
-
-function inWords(ms: number): string {
-  const m = Math.max(1, Math.round(ms / 60000));
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60), r = m % 60;
-  return r ? `${h} h ${r} min` : `${h} h`;
-}
 
 type Flight = { id: string; sender: string; recipient: string; kind: string; sent_at: string; arrive_at: string;
   from_lat: number | null; from_lon: number | null; to_lat: number | null; to_lon: number | null; from_place: string | null };
@@ -85,7 +78,6 @@ async function people(ids: string[]) {
   return new Map((data ?? []).map((p: Profile) => [p.id, p]));
 }
 const what = (kind: string) => (kind === 'bundle' ? 'a bundle of scraps' : 'a letter');
-const whose = (kind: string, name?: string) => `${name || 'a friend'}’s ${kind === 'bundle' ? 'bundle' : 'letter'}`;
 // Phones add "from Signed" next to a notification, so every title and body is a finished sentence.
 
 // 1. Takeoff: the owl has just left
@@ -99,7 +91,7 @@ async function takeoffs() {
     const from = byId.get(l.sender);
     await push(l.recipient, {
       title: `${from?.name || 'A friend'} sent you ${what(l.kind)}! 🪶`,
-      body: `${from?.owl_name || 'An owl'} just took off${l.from_place ? ` from ${l.from_place}` : ''} with it. Lands in about ${inWords(new Date(l.arrive_at).getTime() - Date.now())}.`,
+      body: `${from?.owl_name || 'An owl'} is on the way.`,
       url: `/#/map/${l.sender}`,
       tag: `flight-${l.id}`
     });
@@ -120,13 +112,11 @@ async function midways() {
   });
   if (!due.length) return 0;
   const byId = await people(due.flatMap((l: Flight) => [l.sender, l.recipient]));
-  const whereabouts = await loadWhere();
   for (const l of due as Flight[]) {
     const from = byId.get(l.sender), owl = from?.owl_name || 'The owl';
-    const where = whereabouts && l.from_lat != null && l.to_lat != null ? whereabouts((l.from_lat + l.to_lat) / 2, (l.from_lon! + l.to_lon!) / 2) : null;
     await push(l.recipient, {
       title: `${owl} is halfway to you!`,
-      body: `${where ? `Now ${where} with` : 'Flying on with'} ${whose(l.kind, from?.name)}. About ${inWords(new Date(l.arrive_at).getTime() - now)} to go.`,
+      body: 'Peek at the map.',
       url: `/#/map/${l.sender}`,
       tag: `flight-${l.id}`
     });
@@ -149,14 +139,14 @@ async function deliver() {
     await push(l.recipient, {
       badge: count ?? 1,
       title: `${from?.name ? `${from.name}’s` : 'A'} ${l.kind === 'bundle' ? 'bundle' : 'letter'} is here! ✉️`,
-      body: `${from?.owl_name || 'Your owl'} just flew in with it. Come read it!`,
+      body: 'Come read it.',
       url: `/#/friend/${l.sender}`,
       tag: `flight-${l.id}`
     });
     const to = byId.get(l.recipient);
     await push(l.sender, {
       title: `${from?.owl_name || 'Your owl'} delivered your ${l.kind === 'bundle' ? 'bundle' : 'letter'} to ${to?.name || 'your friend'}! 🪶`,
-      body: `Landed safely${l.to_place ? ` in ${l.to_place}` : ''}.`,
+      body: 'Landed safely.',
       url: `/#/friend/${l.recipient}`,
       tag: `delivered-${l.id}`
     });
@@ -219,63 +209,65 @@ function datesFromLetters(sent: Sent[]): Record<string, string> {
 
 async function stampCheck() {
   const since = new Date(Date.now() - 30 * 60000).toISOString();
-  const [{ data: recent }, { data: states }, { data: everyone }] = await Promise.all([
+  const [{ data: recent }, { data: states, error: stateErr }, { data: everyone }] = await Promise.all([
     supabase.from('letters').select('sender, recipient').gt('sent_at', since).limit(500),
-    supabase.from('stamp_state').select('user_id, ready, patina_told, rank_told'),
+    supabase.from('stamp_state').select('user_id, ready, log_ready, patina_told, rank_told'),
     supabase.from('profiles').select('id').eq('onboarded', true).limit(1000),
   ]);
+  if (stateErr) { console.error('stamp_state', stateErr.message); return -1; }
   const stateOf = new Map((states ?? []).map((s) => [s.user_id as string, s]));
   const due = new Set<string>((recent ?? []).flatMap((l) => [l.sender as string, l.recipient as string]));
-  for (const p of everyone ?? []) if (!stateOf.get(p.id)?.ready && due.size < 60) due.add(p.id);
+  for (const p of everyone ?? []) { const st = stateOf.get(p.id); if ((!st?.ready || !st?.log_ready) && due.size < 60) due.add(p.id); }
   if (!due.size) return 0;
   const byId = await people([...due]);
   let told = 0;
   for (const uid of due) {
-    const { data: stats } = await supabase.rpc('seal_stats_raw', { target: uid });
+    const { data: stats, error } = await supabase.rpc('seal_stats_raw', { target: uid });
+    if (error) { console.error('seal_stats_raw', error.message); continue; }
     if (!stats) continue;
     const s = stats as Stats;
     const st = stateOf.get(uid);
-    const first = !st?.ready;
-    const { data: rows } = await supabase.from('stamps').select('achievement').eq('user_id', uid);
+    const owl = byId.get(uid)?.owl_name || 'Your owl';
+    const now = new Date().toISOString();
+
+    // Logbook stamps
+    const { data: rows, error: rowErr } = await supabase.from('log_stamps').select('achievement').eq('user_id', uid);
+    if (rowErr) { console.error('log_stamps', rowErr.message); continue; }
     const have = new Set((rows ?? []).map((r) => r.achievement as string));
     const fresh = RULES.filter((r) => r.done(s) && !have.has(r.id));
-    const patina = patinaStage(s.sealed, s.seal_since), rank = rankIndex(Math.round(s.km ?? 0));
-
-    if (first) {
-      let dated: Record<string, string> = {};
+    if (!st?.log_ready) {
+      // First look: file what they already had, quietly, dated from their letters.
       if (fresh.length) {
         const { data: sent } = await supabase.from('letters').select('sent_at, distance_km, enchanted, audio_path, to_place, over_sea')
           .eq('sender', uid).order('sent_at', { ascending: true }).limit(5000);
-        dated = datesFromLetters((sent ?? []) as Sent[]);
+        const dated = datesFromLetters((sent ?? []) as Sent[]);
         const last = (sent ?? []).at(-1)?.sent_at as string | undefined;
-        const now = new Date().toISOString();
-        await supabase.from('stamps').upsert(fresh.map((r) => ({ user_id: uid, achievement: r.id, earned_at: dated[r.id] ?? last ?? now, seen_at: now, notified: true })), { onConflict: 'user_id,achievement', ignoreDuplicates: true });
+        await supabase.from('log_stamps').upsert(fresh.map((r) => ({ user_id: uid, achievement: r.id, earned_at: dated[r.id] ?? last ?? now, seen_at: now, notified: true })), { onConflict: 'user_id,achievement', ignoreDuplicates: true });
       }
-      await supabase.from('stamp_state').upsert({ user_id: uid, ready: true, patina_told: patina, rank_told: rank });
-      continue;
+    } else if (fresh.length) {
+      await supabase.from('log_stamps').upsert(fresh.map((r) => ({ user_id: uid, achievement: r.id, notified: true })), { onConflict: 'user_id,achievement', ignoreDuplicates: true });
+      await push(uid, { title: fresh.length === 1 ? 'Ka-chunk! A new stamp for your log.' : `Ka-chunk! ${fresh.length} new stamps for your log.`, body: 'Come watch it get stamped.'.replace('it', fresh.length === 1 ? 'it' : 'them'), url: '/#/logbook', tag: 'stamp' });
+      told++;
     }
 
-    const owl = byId.get(uid)?.owl_name || 'Your owl';
-    if (fresh.length) {
-      await supabase.from('stamps').upsert(fresh.map((r) => ({ user_id: uid, achievement: r.id, notified: true })), { onConflict: 'user_id,achievement', ignoreDuplicates: true });
-      const why = (r: (typeof fresh)[number]) => r.why.replace('{owl}', owl);
-      await push(uid, fresh.length === 1
-        ? { title: 'Ka-chunk! You earned a new stamp.', body: `${fresh[0].title}: ${why(fresh[0])}. Come and watch it get stamped.`, url: '/#/logbook', tag: 'stamp' }
-        : { title: `Ka-chunk! You earned ${fresh.length} new stamps.`, body: `${fresh.map((r) => r.title).join(', ')}. Come and watch them get stamped.`, url: '/#/logbook', tag: 'stamp' });
-      told++;
+    // Seal patina and owl rank
+    const patina = patinaStage(s.sealed, s.seal_since), rank = rankIndex(Math.round(s.km ?? 0));
+    const upd: Record<string, number | string | boolean> = {};
+    if (st?.ready) {
+      if (patina > (st.patina_told ?? patina)) {
+        await push(uid, { title: 'Your seal has changed! ✨', body: 'Come see how it looks now.', url: '/#/logbook', tag: 'patina' });
+        told++;
+      }
+      if (rank > (st.rank_told ?? rank)) {
+        await push(uid, { title: `${owl} just got promoted! 🪶`, body: `Come see ${owl}’s new perch.`, url: '/#/logbook', tag: 'rank' });
+        told++;
+      }
     }
-    const upd: Record<string, number> = {};
-    if (patina > (st?.patina_told ?? patina)) {
-      await push(uid, { title: `Your seal has turned ${PATINA[patina].name}!`, body: `${s.sealed} letters in. ${PATINA[patina].note} Take a look.`, url: '/#/logbook', tag: 'patina' });
-      told++;
-    }
-    if (rank > (st?.rank_told ?? rank)) {
-      await push(uid, { title: `${owl} is now a ${RANKS[rank].name}!`, body: `${owl} stands on ${RANKS[rank].perch} now, and your letters fly ${RANKS[rank].speed}% faster.`, url: '/#/logbook', tag: 'rank' });
-      told++;
-    }
+    if (!st?.ready) upd.ready = true;
+    if (!st?.log_ready) upd.log_ready = true;
     if (patina !== st?.patina_told) upd.patina_told = patina;
     if (rank !== st?.rank_told) upd.rank_told = rank;
-    if (Object.keys(upd).length) await supabase.from('stamp_state').update(upd).eq('user_id', uid);
+    if (Object.keys(upd).length) await supabase.from('stamp_state').upsert({ user_id: uid, ...upd, updated_at: now });
   }
   return told;
 }
@@ -312,8 +304,8 @@ async function wishRequests() {
   for (const r of fresh) {
     const joined = (rows ?? []).some((o) => o.owner === r.friend && o.friend === r.owner);
     await push(r.friend, joined
-      ? { title: `${name(r.owner)} said yes to 11:11!`, body: 'Your wish alarms are set. At 11:11, morning and night, you’ll both make a wish.', url: `/#/friend/${r.owner}`, tag: `wish-ask-${r.owner}` }
-      : { title: `${name(r.owner)} wants to make a wish with you! ✨`, body: 'Join, and an alarm rings for you both at 11:11, morning and night. Tap to answer.', url: `/#/wish-ask/${r.owner}`, tag: `wish-ask-${r.owner}` });
+      ? { title: `${name(r.owner)} said yes to 11:11! ✨`, body: 'Your wish alarms are set.', url: `/#/friend/${r.owner}`, tag: `wish-ask-${r.owner}` }
+      : { title: `${name(r.owner)} wants to wish with you at 11:11! ✨`, body: 'Tap to answer.', url: `/#/wish-ask/${r.owner}`, tag: `wish-ask-${r.owner}` });
     await supabase.from('friend_settings').update({ wish_told: true }).eq('owner', r.owner).eq('friend', r.friend);
   }
   return fresh.length;
@@ -325,7 +317,7 @@ Deno.serve(async (req) => {
   if (!tick || auth !== `Bearer ${tick}`) return new Response('Not allowed', { status: 401 });
   await setupPush();
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
-  if (body?.test) return Response.json(await push(body.test, { title: 'Notifications are on!', body: 'This is how Signed will reach you.', url: '/#/wall', tag: 'test' }));
+  if (body?.test) return Response.json(await push(body.test, { title: 'Notifications are on!', body: 'You’ll hear when owls fly.', url: '/#/wall', tag: 'test' }));
   const [took, mid, delivered, wished, seas, asked] = await Promise.all([takeoffs(), midways(), deliver(), wishAlarm(), seaCrossings(), wishRequests()]);
   const stamped = await stampCheck().catch((e) => { console.error('stamps', e); return -1; });
   return Response.json({ took, mid, delivered, wished, seas, asked, stamped });
