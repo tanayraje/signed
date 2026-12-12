@@ -311,6 +311,20 @@ async function wishRequests() {
   return fresh.length;
 }
 
+// Read receipts: the sender hears when their letter has been opened.
+async function readReceipts() {
+  const { data } = await supabase.from('letters').select('id, sender, recipient, kind')
+    .eq('told_read', false).not('opened_at', 'is', null).limit(200);
+  if (!data?.length) return 0;
+  const byId = await people(data.flatMap((l) => [l.sender, l.recipient]));
+  for (const l of data) {
+    const to = byId.get(l.recipient)?.name || 'Your friend';
+    await push(l.sender, { title: `${to} opened your ${l.kind === 'bundle' ? 'bundle' : 'letter'}! 💌`, body: 'It’s been read.', url: `/#/friend/${l.recipient}`, tag: `read-${l.id}` });
+    await supabase.from('letters').update({ told_read: true }).eq('id', l.id);
+  }
+  return data.length;
+}
+
 Deno.serve(async (req) => {
   const auth = req.headers.get('Authorization') ?? '';
   const tick = Deno.env.get('TICK_SECRET') ?? (await secret('tick'));
@@ -320,5 +334,5 @@ Deno.serve(async (req) => {
   if (body?.test) return Response.json(await push(body.test, { title: 'Notifications are on!', body: 'You’ll hear when owls fly.', url: '/#/wall', tag: 'test' }));
   const [took, mid, delivered, wished, seas, asked] = await Promise.all([takeoffs(), midways(), deliver(), wishAlarm(), seaCrossings(), wishRequests()]);
   const stamped = await stampCheck().catch((e) => { console.error('stamps', e); return -1; });
-  return Response.json({ took, mid, delivered, wished, seas, asked, stamped });
+  return Response.json({ took, mid, delivered, wished, seas, asked, stamped, read: await readReceipts().catch((e) => { console.error('read', e); return -1; }) });
 });
