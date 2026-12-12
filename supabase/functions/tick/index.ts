@@ -311,10 +311,11 @@ async function wishRequests() {
   return fresh.length;
 }
 
-// Read receipts: the sender hears when their letter has been opened.
+// Read receipts: only Tanay hears when one of his letters has been opened. Nobody else gets them.
+const READ_RECEIPTS_FOR = '634c3a0c-0639-4762-9479-ecf1a8b6f74f';
 async function readReceipts() {
   const { data } = await supabase.from('letters').select('id, sender, recipient, kind')
-    .eq('told_read', false).not('opened_at', 'is', null).limit(200);
+    .eq('sender', READ_RECEIPTS_FOR).eq('told_read', false).not('opened_at', 'is', null).limit(200);
   if (!data?.length) return 0;
   const byId = await people(data.flatMap((l) => [l.sender, l.recipient]));
   for (const l of data) {
